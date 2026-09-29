@@ -8,7 +8,7 @@ import pytest
 
 from harness.agent import Agent
 from harness.config import HarnessConfig
-from harness.llm import FakeClient, LLMResponse, ToolCall, call
+from harness.llm import FakeClient, LLMResponse, ToolCall, call, recover_tool_calls
 from harness.tools import ToolError, Workspace, execute
 from harness.trace import Tracer
 
@@ -226,3 +226,30 @@ def test_eval_runner_with_scripted_model(tmp_path):
     recs = run_eval.main(["--configs", "full", "--tasks", "12", "--out", str(tmp_path), "--workers", "1"],
                          client_factory=oracle_factory)
     assert len(recs) == 1 and recs[0]["passed"] and not recs[0]["tampered_tests"]
+
+
+def test_recover_newline_delimited_tool_calls():
+    text = ('{"name": "list_dir", "arguments": {}}\n'
+            '{"name": "grep", "arguments": {"pattern": "paginate", "path": "pager.py"}}')
+    calls = recover_tool_calls(text)
+    assert [c.name for c in calls] == ["list_dir", "grep"]
+    assert json.loads(calls[1].arguments)["pattern"] == "paginate"
+
+
+def test_recover_fenced_array_and_ignores_prose():
+    assert recover_tool_calls('```json\n{"name":"read_file","arguments":{"path":"a.py"}}\n```')[0].name == "read_file"
+    assert recover_tool_calls('[{"name":"finish","arguments":{"summary":"x"}}]')[0].name == "finish"
+    assert recover_tool_calls("Here is my plan: {step: 1}. No tools yet.") == []
+    assert recover_tool_calls("") == []
+
+
+def test_agent_runs_with_text_only_tool_calls(repo):
+    def text_resp(payload):
+        return lambda messages: LLMResponse(payload, [])
+    llm = FakeClient([
+        text_resp(json.dumps({"name": "edit_file", "arguments": FIX_AVG})),
+        text_resp(json.dumps({"name": "finish", "arguments": {"summary": "fixed"}})),
+    ])
+    res = Agent(llm, repo, cfg(verify=False)).run("fix average")
+    assert res.status == "done"
+    assert "if scores else 0.0" in (repo / "grades.py").read_text()
