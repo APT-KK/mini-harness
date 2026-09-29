@@ -97,7 +97,7 @@ def test_bad_json_arguments_are_recoverable(repo):
 
 
 def test_no_tool_calls_nudges_then_stops(repo):
-    llm = FakeClient([LLMResponse("thinking..."), LLMResponse("still thinking")])
+    llm = FakeClient([LLMResponse("thinking..."), LLMResponse("still thinking"), LLMResponse("hmm")])
     res = Agent(llm, repo, cfg()).run("t")
     assert res.status == "no_action"
 
@@ -282,3 +282,66 @@ def test_edit_file_absent_text_still_raises(repo):
     with pytest.raises(ToolError, match="not found"):
         execute(Workspace(repo), "edit_file",
                 {"path": "grades.py", "old_str": "this text is nowhere", "new_str": "y"})
+
+
+# ------------------------------------------------------------------ failure feedback (Feedback That Backfires)
+
+def _failing_edit_then_capture(repo, mode):
+    seen = {}
+
+    def capture(messages):
+        seen["msgs"] = [dict(m) for m in messages]
+        return call("finish", summary="x")
+
+    bad = call("edit_file", path="grades.py", old_str="NOT_IN_FILE_xyz", new_str="y")
+    Agent(FakeClient([bad, capture]), repo, cfg(verify=False, failure_feedback=mode)).run("t")
+    return seen["msgs"]
+
+
+def test_verbatim_feedback_keeps_failed_call(repo):
+    msgs = _failing_edit_then_capture(repo, "verbatim")
+    assert "NOT_IN_FILE_xyz" in json.dumps(msgs)
+    assert msgs[-1]["content"].startswith("ERROR")
+
+
+def test_abstract_feedback_removes_failed_call(repo):
+    msgs = _failing_edit_then_capture(repo, "abstract")
+    assert "NOT_IN_FILE_xyz" not in json.dumps(msgs)
+    assert msgs[-1]["content"].startswith("FAILED: your previous edit_file call on grades.py")
+
+
+def test_repeat_rate_counts_exact_repeats(tmp_path):
+    from evals.repeat_rate import compute
+    ev = lambda name, h, failed: json.dumps({"event": "tool_call", "name": name, "args_hash": h,
+                                             "failed": failed, "args": {"path": "a.py"}})
+    t = tmp_path / "cfg__task__r0.jsonl"
+    t.write_text("\n".join([ev("edit_file", "A", True), ev("edit_file", "A", True),
+                            ev("read_file", "B", False), ev("edit_file", "C", True),
+                            ev("grep", "D", False)]))
+    s = compute([t])
+    assert s["failures"] == 3 and s["exact"] == 1
+
+
+# ------------------------------------------------------------------ idle handling (no_action fixes)
+
+def test_bare_summary_json_is_recovered_as_finish():
+    calls = recover_tool_calls('Task complete.\n```json\n{"summary": "fixed dates.py"}\n```')
+    assert [c.name for c in calls] == ["finish"]
+    assert json.loads(calls[0].arguments) == {"summary": "fixed dates.py"}
+
+
+def test_fake_tool_response_is_removed_and_nudged(repo):
+    tracer = Tracer()
+    seen = {}
+
+    def capture(messages):
+        seen["msgs"] = [dict(m) for m in messages]
+        return call("finish", summary="x")
+
+    llm = FakeClient([LLMResponse("<tool_response>\nERROR: old_str not found\n</tool_response>"), capture])
+    res = Agent(llm, repo, cfg(verify=False), tracer).run("t")
+    assert res.status == "done"
+    text = json.dumps(seen["msgs"])
+    assert "old_str not found" not in text
+    assert "You wrote a tool response yourself" in text
+    assert [e["reason"] for e in tracer.events if e["event"] == "idle"] == ["fake_tool_response"]

@@ -1,6 +1,7 @@
 """The agent loop: model -> tool calls -> hooks -> results -> model, until finish() is accepted."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -23,6 +24,11 @@ How to work:
 5. Call finish with a short summary only when the task is done and tests pass.
 
 All paths are relative to the repo root. Do not modify tests unless the task asks you to."""
+
+
+def _hash(text: str) -> str:
+    """Short stable fingerprint of a call's full arguments, used to detect exact repeats."""
+    return hashlib.sha1(text.encode()).hexdigest()[:12]
 
 
 @dataclass
@@ -56,6 +62,7 @@ class Agent:
         else:
             self.hooks = Hooks()
         self.verify_cmd = verify_cmd
+        self._last_failure: dict | None = None
 
     # ------------------------------------------------------------ prompt building
 
@@ -164,18 +171,36 @@ class Agent:
 
             if not resp.tool_calls:
                 state["idle_turns"] += 1
-                if state["idle_turns"] >= 2:
+                text = resp.content or ""
+                if "<tool_response>" in text:
+                    reason = "fake_tool_response"
+                    # Don't leave the model's imitation of a tool result in history.
+                    messages[-1]["content"] = "(removed by harness: assistant wrote its own tool response)"
+                    nudge = ("You wrote a tool response yourself. Tool results only come from the harness "
+                             "after you call a tool. Call a tool now.")
+                elif not text.strip():
+                    reason = "empty"
+                    nudge = "Your reply was empty. Call a tool to continue."
+                else:
+                    reason = "prose"
+                    nudge = "Reply with a tool call, not prose."
+                nudge += (' If the task is complete, call finish, for example '
+                          '{"name": "finish", "arguments": {"summary": "what you changed"}}.')
+                self.tracer.log("idle", step=step, reason=reason)
+                if state["idle_turns"] >= self.cfg.max_idle_turns:
                     status = "no_action"
                     break
-                messages.append({"role": "user", "content":
-                                 "Continue using tools. If the task is complete, call finish."})
+                messages.append({"role": "user", "content": nudge})
                 self._save_checkpoint(state)
                 continue
             state["idle_turns"] = 0
 
             finished = False
             for tc in resp.tool_calls:
+                self._last_failure = None
                 result, finished, summary = self._handle_call(tc, step, state)
+                if self._last_failure and self.cfg.failure_feedback == "abstract":
+                    result = self._abstract_failure(messages, tc, self._last_failure)
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
                 if finished:
                     break
@@ -205,7 +230,9 @@ class Agent:
                 raise ValueError("arguments must be a JSON object")
         except (json.JSONDecodeError, ValueError) as e:
             state["tool_errors"] += 1
-            self.tracer.log("tool_call", step=step, name=tc.name, error=f"bad json: {e}")
+            self._last_failure = {"name": tc.name, "path": None, "error": f"arguments were not valid JSON ({e})"}
+            self.tracer.log("tool_call", step=step, name=tc.name, error=f"bad json: {e}",
+                            failed=True, args_hash=_hash(tc.arguments or ""))
             return f"ERROR: could not parse arguments as JSON ({e}). Retry with valid JSON.", False, ""
 
         if tc.name == "finish":
@@ -229,12 +256,33 @@ class Agent:
             state["tool_errors"] += 1
         raw_len = len(output)
         output = self.hooks.run_post(ctx, output)
+        failed = bool(error or blocked)
+        if failed:
+            self._last_failure = {"name": tc.name, "path": args.get("path"),
+                                  "error": error or "blocked by harness policy"}
 
         self.tracer.log("tool_call", step=step, name=tc.name,
                         args={k: (v[:300] if isinstance(v, str) else v) for k, v in args.items()},
+                        args_hash=_hash(json.dumps(args, sort_keys=True)), failed=failed,
                         blocked=bool(blocked), error=error, raw_chars=raw_len,
                         output_chars=len(output), latency=round(time.time() - t_tool, 3))
         return output, False, ""
+
+    def _abstract_failure(self, messages: list[dict], tc, failure: dict) -> str:
+        """Remove the failed call's arguments from history and return a harness-written
+        description of the failure instead of the raw error next to the raw call.
+        The paper finds the failed call's surface form in context is what drives repeats."""
+        for msg in reversed(messages):
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                for call in msg["tool_calls"]:
+                    if call["id"] == tc.id:
+                        call["function"]["arguments"] = json.dumps(
+                            {"note": "arguments of this failed call were removed by the harness"})
+                break
+        target = f" on {failure['path']}" if failure.get("path") else ""
+        return (f"FAILED: your previous {failure['name']} call{target} did not work: {failure['error']} "
+                "Its arguments were removed from the history. Do not retry the same thing; "
+                "gather fresh information first, then try a different approach.")
 
     def _handle_finish(self, args: dict, step: int, state: dict) -> tuple[str, bool, str]:
         summary = str(args.get("summary", ""))

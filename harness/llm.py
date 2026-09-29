@@ -83,6 +83,9 @@ def recover_tool_calls(content: str | None) -> list[ToolCall]:
     for block in blocks:
         for obj in _iter_json_objects(block):
             name = obj.get("name") or obj.get("tool")
+            if name is None and set(obj) == {"summary"}:
+                # Model emitted finish's arguments without naming the tool (seen with qwen 7B).
+                name, obj = "finish", {"arguments": obj}
             if name not in KNOWN_TOOLS:
                 continue
             args = obj.get("arguments", obj.get("parameters", {}))
