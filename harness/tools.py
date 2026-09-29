@@ -224,10 +224,25 @@ _DISPATCH = {
 }
 
 
+ARG_ALIASES = {
+    "old_string": "old_str", "new_string": "new_str",
+    "oldstr": "old_str", "newstr": "new_str",
+    "file_path": "path", "filename": "path", "file": "path",
+}
+
+
+def _normalize_args(args: dict) -> dict:
+    """Map common parameter-name variants models use onto our tool signatures,
+    so a call fails only when it is genuinely wrong, not merely worded differently.
+    Found via trace analysis: models frequently send old_string/new_string."""
+    return {ARG_ALIASES.get(k, k): v for k, v in args.items()}
+
+
 def execute(ws: Workspace, name: str, args: dict, bash_timeout: int = 60) -> str:
     fn = _DISPATCH.get(name)
     if fn is None:
         raise ToolError(f"unknown tool '{name}'")
+    args = _normalize_args(args)
     if name == "run_bash":
         args = {**args, "timeout": bash_timeout}
     try:

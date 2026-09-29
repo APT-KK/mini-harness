@@ -253,3 +253,11 @@ def test_agent_runs_with_text_only_tool_calls(repo):
     res = Agent(llm, repo, cfg(verify=False)).run("fix average")
     assert res.status == "done"
     assert "if scores else 0.0" in (repo / "grades.py").read_text()
+
+
+def test_edit_file_accepts_param_aliases(repo):
+    out = execute(Workspace(repo), "edit_file",
+                  {"path": "grades.py", "old_string": "return sum(scores) / len(scores)",
+                   "new_string": "return sum(scores) / len(scores) if scores else 0.0"})
+    assert "edited grades.py" in out
+    assert "if scores else 0.0" in (repo / "grades.py").read_text()
