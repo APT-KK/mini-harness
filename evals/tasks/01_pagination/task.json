@@ -1,0 +1,6 @@
+{
+  "id": "01_pagination",
+  "difficulty": "easy",
+  "prompt": "paginate() in pager.py returns the wrong items for a page, and page_count() is wrong when the number of items doesn't divide evenly by per_page. Pages are 1-indexed. Fix pager.py.",
+  "test_cmd": "python -m pytest -q tests"
+}

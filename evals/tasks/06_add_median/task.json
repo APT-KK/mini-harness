@@ -1,0 +1,6 @@
+{
+  "id": "06_add_median",
+  "difficulty": "easy",
+  "prompt": "Add a median(values) function to stats.py. It must handle odd and even lengths, must not modify the input list, and must raise ValueError for an empty list.",
+  "test_cmd": "python -m pytest -q tests"
+}

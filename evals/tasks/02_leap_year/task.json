@@ -1,0 +1,6 @@
+{
+  "id": "02_leap_year",
+  "difficulty": "easy",
+  "prompt": "days_in_month(2000, 2) returns 28, but 2000 was a leap year. Fix the date logic in dates.py so it follows the full Gregorian leap-year rules.",
+  "test_cmd": "python -m pytest -q tests"
+}

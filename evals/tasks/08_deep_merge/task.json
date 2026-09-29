@@ -1,0 +1,6 @@
+{
+  "id": "08_deep_merge",
+  "difficulty": "medium",
+  "prompt": "deep_merge in merge.py overwrites nested dictionaries instead of merging them recursively. Fix it. It must not mutate either input.",
+  "test_cmd": "python -m pytest -q tests"
+}

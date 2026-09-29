@@ -1,0 +1,6 @@
+{
+  "id": "04_config_env_bool",
+  "difficulty": "medium",
+  "prompt": "Setting the environment variable APP_DEBUG=false still turns debug mode on. Find the cause and fix it. Boolean settings should accept true/false, 1/0, yes/no, on/off (case-insensitive).",
+  "test_cmd": "python -m pytest -q tests"
+}

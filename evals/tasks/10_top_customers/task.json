@@ -1,0 +1,6 @@
+{
+  "id": "10_top_customers",
+  "difficulty": "medium",
+  "prompt": "top_customers in report.py returns the wrong customers. It should rank customers by their total spend across all their orders, highest first, with ties broken alphabetically by name.",
+  "test_cmd": "python -m pytest -q tests"
+}

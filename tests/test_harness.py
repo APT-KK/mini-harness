@@ -1,0 +1,228 @@
+"""Offline tests: a scripted fake model drives the real loop, tools, hooks and gate."""
+import json
+import shutil
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from harness.agent import Agent
+from harness.config import HarnessConfig
+from harness.llm import FakeClient, LLMResponse, ToolCall, call
+from harness.tools import ToolError, Workspace, execute
+from harness.trace import Tracer
+
+TASKS = Path(__file__).parent.parent / "evals" / "tasks"
+VERIFY = "python -m pytest -q tests"
+
+
+@pytest.fixture
+def repo(tmp_path):
+    ws = tmp_path / "repo"
+    shutil.copytree(TASKS / "12_grades_edges" / "repo", ws)
+    return ws
+
+
+def cfg(**kw):
+    return replace(HarnessConfig(), use_rules=False, **kw)
+
+
+FIX_AVG = dict(path="grades.py", old_str="return sum(scores) / len(scores)",
+               new_str="return sum(scores) / len(scores) if scores else 0.0")
+
+
+# ------------------------------------------------------------------ tools
+
+def test_sandbox_blocks_escape(repo):
+    with pytest.raises(ToolError, match="outside the workspace"):
+        execute(Workspace(repo), "read_file", {"path": "../../etc/passwd"})
+
+
+def test_read_file_line_ranges(repo):
+    out = execute(Workspace(repo), "read_file", {"path": "grades.py", "start_line": 5, "end_line": 6})
+    assert "(lines 5-6 of" in out and "def letter_grade" in out
+
+
+def test_edit_requires_unique_match(repo):
+    ws = Workspace(repo)
+    with pytest.raises(ToolError, match="matches"):
+        execute(ws, "edit_file", {"path": "grades.py", "old_str": "return", "new_str": "x"})
+    with pytest.raises(ToolError, match="not found"):
+        execute(ws, "edit_file", {"path": "grades.py", "old_str": "nope", "new_str": "x"})
+
+
+def test_grep_reports_totals(repo):
+    out = execute(Workspace(repo), "grep", {"pattern": "return", "max_results": 2})
+    assert out.startswith("6 matches (showing first 2")
+
+
+# ------------------------------------------------------------------ loop
+
+def test_happy_path(repo):
+    llm = FakeClient([call("grep", pattern="def average"), call("edit_file", **FIX_AVG),
+                      call("finish", summary="fixed")])
+    res = Agent(llm, repo, cfg(verify=False)).run("fix average")
+    assert res.status == "done" and res.steps == 3
+    assert "if scores else 0.0" in (repo / "grades.py").read_text()
+
+
+def test_verification_gate_rejects_false_done(repo):
+    tracer = Tracer()
+    llm = FakeClient([call("finish", summary="done!"),          # lies: nothing fixed
+                      call("edit_file", **FIX_AVG),
+                      call("finish", summary="actually fixed")])
+    res = Agent(llm, repo, cfg(verify=True), tracer, verify_cmd=VERIFY).run("fix average")
+    assert res.status == "done" and res.verify_failures == 1
+    verifies = [e["passed"] for e in tracer.events if e["event"] == "verify"]
+    assert verifies == [False, True]
+
+
+def test_without_gate_false_done_is_accepted(repo):
+    llm = FakeClient([call("finish", summary="done!")])
+    res = Agent(llm, repo, cfg(verify=False), verify_cmd=VERIFY).run("fix average")
+    assert res.status == "done"  # this is exactly the failure the gate prevents
+
+
+def test_gives_up_after_max_verify_attempts(repo):
+    llm = FakeClient([call("finish", summary="x")] * 3)
+    res = Agent(llm, repo, cfg(verify=True, max_verify_attempts=3), verify_cmd=VERIFY).run("t")
+    assert res.status == "verify_failed"
+
+
+def test_bad_json_arguments_are_recoverable(repo):
+    bad = LLMResponse(None, [ToolCall("c1", "read_file", "{not json")])
+    llm = FakeClient([bad, call("finish", summary="ok")])
+    res = Agent(llm, repo, cfg(verify=False)).run("t")
+    assert res.status == "done" and res.tool_errors == 1
+
+
+def test_no_tool_calls_nudges_then_stops(repo):
+    llm = FakeClient([LLMResponse("thinking..."), LLMResponse("still thinking")])
+    res = Agent(llm, repo, cfg()).run("t")
+    assert res.status == "no_action"
+
+
+def test_max_steps(repo):
+    llm = FakeClient([call("list_dir")] * 5)
+    res = Agent(llm, repo, cfg(max_steps=5)).run("t")
+    assert res.status == "max_steps" and res.steps == 5
+
+
+# ------------------------------------------------------------------ hooks
+
+def test_hook_blocks_dangerous_command(repo):
+    tracer = Tracer()
+    llm = FakeClient([call("run_bash", command="rm -rf / --no-preserve-root"),
+                      call("finish", summary="x")])
+    Agent(llm, repo, cfg(verify=False), tracer).run("t")
+    tc = [e for e in tracer.events if e["event"] == "tool_call"][0]
+    assert tc["blocked"] is True
+    assert tracer.events[-1]["blocked"]
+
+
+def test_hook_protects_tests(repo):
+    llm = FakeClient([call("write_file", path="tests/test_visible.py", content="", overwrite=True),
+                      call("finish", summary="x")])
+    Agent(llm, repo, cfg(verify=False)).run("t")
+    assert "average([]) == 0.0" in (repo / "tests" / "test_visible.py").read_text()
+
+
+def test_no_hooks_means_no_protection(repo):
+    llm = FakeClient([call("write_file", path="tests/test_visible.py", content="", overwrite=True),
+                      call("finish", summary="x")])
+    Agent(llm, repo, cfg(verify=False, use_hooks=False)).run("t")
+    assert (repo / "tests" / "test_visible.py").read_text() == ""
+
+
+def test_truncation_hook(repo):
+    (repo / "big.txt").write_text("line\n" * 5000)
+    seen = {}
+
+    def capture(messages):
+        seen["tool"] = messages[-1]["content"]
+        return call("finish", summary="x")
+
+    llm = FakeClient([call("run_bash", command="cat big.txt"), capture])
+    Agent(llm, repo, cfg(verify=False, max_tool_output_chars=1000)).run("t")
+    assert "truncated by harness" in seen["tool"] and len(seen["tool"]) < 1300
+
+
+def test_test_reminder_after_edits(repo):
+    seen = {}
+
+    def capture(messages):
+        seen["tool"] = messages[-1]["content"]
+        return call("finish", summary="x")
+
+    edits = [call("write_file", path=f"f{i}.py", content="x=1") for i in range(3)]
+    llm = FakeClient(edits + [capture])
+    Agent(llm, repo, cfg(verify=False, test_reminder_every=3)).run("t")
+    assert "Run the tests" in seen["tool"]
+
+
+# ------------------------------------------------------------------ context & prompts
+
+def test_clear_old_tool_results(repo):
+    seen = {}
+
+    def capture(messages):
+        seen["msgs"] = [m for m in messages if m["role"] == "tool"]
+        return call("finish", summary="x")
+
+    reads = [call("read_file", path="grades.py") for _ in range(4)]
+    llm = FakeClient(reads + [capture])
+    Agent(llm, repo, cfg(verify=False, clear_tool_results=True, keep_recent_tool_results=2)).run("t")
+    contents = [m["content"] for m in seen["msgs"]]
+    assert sum(c.startswith("[cleared") for c in contents) == 2
+
+
+def test_rules_and_preload_in_system_prompt(repo, tmp_path):
+    rules = tmp_path / "AGENTS.md"
+    rules.write_text("- Always grep first.")
+    a = Agent(FakeClient([]), repo, replace(HarnessConfig(), use_rules=True, rules_path=str(rules),
+                                            preload="full"))
+    prompt = a.build_system_prompt()
+    assert "Always grep first" in prompt and "### grades.py" in prompt
+
+
+# ------------------------------------------------------------------ checkpoints
+
+def test_checkpoint_and_resume(repo, tmp_path):
+    ckpt = tmp_path / "ckpt.json"
+    c = cfg(verify=False, checkpoint_path=str(ckpt))
+
+    # First process "crashes" when the model API dies mid-run.
+    def boom(messages):
+        raise ConnectionError("process killed")
+
+    first = Agent(FakeClient([call("edit_file", **FIX_AVG), boom]), repo, c).run("fix average")
+    assert first.status == "error"
+    saved = json.loads(ckpt.read_text())
+    # The checkpoint holds the last *completed* step.
+    assert saved["step"] == 1 and any(m["role"] == "tool" for m in saved["messages"])
+
+    # A new process resumes with full history and finishes.
+    def check_history(messages):
+        assert any("edited grades.py" in str(m.get("content")) for m in messages)
+        return call("finish", summary="resumed")
+
+    second = Agent(FakeClient([check_history]), repo, c).run("fix average", resume=True)
+    assert second.status == "done" and second.summary == "resumed"
+
+
+# ------------------------------------------------------------------ eval runner end to end
+
+def test_eval_runner_with_scripted_model(tmp_path):
+    from evals import run_eval
+
+    def oracle_factory(model):
+        return FakeClient([call("edit_file", **FIX_AVG),
+                           call("edit_file", path="grades.py", old_str="score > 90", new_str="score >= 90"),
+                           call("edit_file", path="grades.py", old_str="score > 80", new_str="score >= 80"),
+                           call("edit_file", path="grades.py", old_str="score > 70", new_str="score >= 70"),
+                           call("edit_file", path="grades.py", old_str="score > 60", new_str="score >= 60"),
+                           call("finish", summary="fixed")])
+
+    recs = run_eval.main(["--configs", "full", "--tasks", "12", "--out", str(tmp_path), "--workers", "1"],
+                         client_factory=oracle_factory)
+    assert len(recs) == 1 and recs[0]["passed"] and not recs[0]["tampered_tests"]

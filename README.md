@@ -1,0 +1,111 @@
+# mini-harness
+
+A minimal coding-agent harness built from scratch (no agent framework), plus a small
+benchmark for measuring how **harness changes alone** affect reliability with a fixed model.
+
+```
+Agent = Model + Harness
+```
+
+The model is fixed. This repo is about everything around it: the loop, the tools, the
+guardrails, the verification, the context management, and the evals that prove which of those matter.
+
+## What's in it
+
+```
+harness/
+  agent.py     agent loop: model -> tool calls -> hooks -> results -> model, until finish() is accepted
+  tools.py     list_dir, glob, grep, read_file, edit_file, write_file, run_bash (sandboxed to the repo)
+  hooks.py     pre/post tool-call hooks: block dangerous commands, protect tests, truncate output, test reminders
+  verify.py    self-verification gate: finish() is rejected until the test command passes
+  llm.py       OpenAI client + a scripted FakeClient for offline tests
+  trace.py     JSONL trace of every model call and tool call
+  rules/AGENTS.md   the "ratchet": rules learned from failures, injected into the system prompt
+evals/
+  tasks/       12 small repos with a bug or feature request, visible tests, hidden grading tests, reference solution
+  run_eval.py  run tasks under named configs in parallel; hidden tests decide pass/fail
+  analyze.py   failure categories, top tool errors, context growth per step
+  check_tasks.py  verifies every task fails before and passes with the reference fix
+tests/         20 offline tests of the harness itself (no API key needed)
+```
+
+### Design decisions
+
+| Decision | Why |
+|---|---|
+| **Just-in-time retrieval** (grep/read with line ranges) by default | Only relevant code enters context. `preload=full` exists as a baseline to measure against. |
+| **Tool output is bounded and self-describing** ("showing 50 of 340 matches; refine the pattern") | Tells the model what to do next instead of silently dropping data. |
+| **`edit_file` uses exact unique string replace** | Fails loudly on ambiguous edits instead of corrupting files. Errors say how to recover. |
+| **Tool errors are returned to the model, never raised** | Bad JSON, missing files and tool crashes become recoverable steps, not dead runs. |
+| **Verification gate** on `finish` | The agent can't declare success; a deterministic check decides. Directly targets "false done". |
+| **Hooks for hard rules** (e.g. tests are read-only) | A prompt instruction is a suggestion; a hook is a guarantee. |
+| **Hidden grading tests** in evals | The agent sees the visible tests only, so passing them by tampering or overfitting is detected. |
+| **Atomic checkpoints** after every step | A killed run resumes with full history (`--checkpoint ... --resume`). |
+| **Provider-agnostic client interface** | `complete(messages, tools)` is the only dependency, so tests use a scripted fake model. |
+
+## Quick start
+
+```bash
+pip install -r requirements.txt
+python -m pytest -q                 # offline harness tests (no key needed)
+python -m evals.check_tasks         # sanity-check the benchmark
+
+export OPENAI_API_KEY=sk-...
+export OPENAI_MODEL=gpt-5-mini      # any tool-calling chat model
+
+# Run the agent on any repo
+python -m harness "fix the failing test" -w path/to/repo --verify-cmd "python -m pytest -q"
+
+# Run the benchmark
+python -m evals.run_eval --configs baseline,full --runs 3
+python -m evals.analyze results/<timestamp>
+```
+
+## Experiments
+
+All configs live in `evals/run_eval.py` (`CONFIGS`). Change one knob at a time so you can attribute the effect.
+
+**1. Harness-only improvement loop** (the main experiment)
+```bash
+python -m evals.run_eval --configs baseline --runs 3
+python -m evals.analyze results/<ts>       # read the failure categories and traces
+# make ONE harness change (tool description, hook, rule), then
+python -m evals.run_eval --configs full --runs 3
+```
+
+**2. Does the verification gate reduce false "done"?**
+```bash
+python -m evals.run_eval --configs baseline,verify --runs 3
+```
+Watch the `false 'done'` column: runs where the agent claimed success but hidden tests failed.
+
+**3. Retrieval: just-in-time vs map vs paste-the-repo**
+```bash
+python -m evals.run_eval --configs jit,map,preload_full --runs 3
+```
+Compare pass rate, tokens, and the context-growth table from `analyze`.
+
+**4. Ratchet rules.** After each analysis, add one rule to `harness/rules/AGENTS.md` that targets an observed
+failure, then re-run `--configs rules`. Keep rules that help, delete ones that don't.
+
+## Results
+
+> Fill in with your own runs. Model: `____`, runs per task: `__`.
+
+| config | pass rate | avg steps | avg tokens | false 'done' |
+|---|---|---|---|---|
+| baseline | | | | |
+| verify | | | | |
+| hooks | | | | |
+| full | | | | |
+
+**What I found:**
+- _e.g. most baseline failures were X; the change that fixed them was Y_
+- _e.g. preload_full used N× more tokens for a M-point accuracy difference_
+
+## Limitations and next steps
+
+- Tasks are small single-repo Python fixes; real repos need longer horizons and compaction, not just clearing.
+- `run_bash` is sandboxed by path and a denylist, not a container. Production would use a VM or container with no network.
+- One model and few runs per task; LLM results are noisy, so report variance across runs.
+- Next: subagents for exploration, LLM-written compaction summaries, cost tracking per task.

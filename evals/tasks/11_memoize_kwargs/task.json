@@ -1,0 +1,6 @@
+{
+  "id": "11_memoize_kwargs",
+  "difficulty": "medium",
+  "prompt": "memoize in cache.py returns stale results when a function is called with the same positional arguments but different keyword arguments. Fix it. The order in which keyword arguments are passed should not matter.",
+  "test_cmd": "python -m pytest -q tests"
+}
