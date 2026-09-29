@@ -126,21 +126,42 @@ def read_file(ws: Workspace, path: str, start_line: int = 1, end_line: int | Non
     return f"{path} (lines {start}-{end} of {total})\n{body}{note}"
 
 
+def _flex_find(text_lines, old_lines):
+    """Find a unique run of lines matching old_lines ignoring per-line leading/
+    trailing whitespace. Returns (start, end_exclusive) or None for 0/>1 matches.
+    Models often get the code right but mis-copy indentation."""
+    n = len(old_lines)
+    if n == 0:
+        return None
+    target = [l.strip() for l in old_lines]
+    hits = [i for i in range(len(text_lines) - n + 1)
+            if [l.strip() for l in text_lines[i:i + n]] == target]
+    return (hits[0], hits[0] + n) if len(hits) == 1 else None
+
+
 def edit_file(ws: Workspace, path: str, old_str: str, new_str: str) -> str:
     f = ws.resolve(path)
     if not f.is_file():
         raise ToolError(f"file not found: {path}")
     text = f.read_text()
     count = text.count(old_str)
-    if count == 0:
-        raise ToolError("old_str not found. Re-read the file and copy the exact text, including indentation.")
     if count > 1:
         raise ToolError(f"old_str matches {count} times; include more surrounding lines so it is unique.")
-    idx = text.index(old_str)
-    f.write_text(text.replace(old_str, new_str, 1))
-    first = text[:idx].count("\n") + 1
-    last = first + new_str.count("\n")
-    return f"edited {path}: lines {first}-{last} replaced"
+    if count == 1:
+        idx = text.index(old_str)
+        f.write_text(text.replace(old_str, new_str, 1))
+        first = text[:idx].count("\n") + 1
+        last = first + new_str.count("\n")
+        return f"edited {path}: lines {first}-{last} replaced"
+    text_lines = text.split("\n")
+    span = _flex_find(text_lines, old_str.split("\n"))
+    if span is None:
+        raise ToolError("old_str not found. Re-read the file and copy the exact text, including indentation.")
+    start, end = span
+    new_lines = new_str.split("\n")
+    text_lines[start:end] = new_lines
+    f.write_text("\n".join(text_lines))
+    return f"edited {path} (matched ignoring indentation): lines {start + 1}-{start + len(new_lines)} replaced"
 
 
 def write_file(ws: Workspace, path: str, content: str, overwrite: bool = False) -> str:
