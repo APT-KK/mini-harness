@@ -26,6 +26,9 @@ def main(argv=None):
     p.add_argument("--clear-tool-results", action="store_true")
     p.add_argument("--preload", choices=["none", "map", "full"], default="none")
     p.add_argument("--failure-feedback", choices=["verbatim", "abstract"], default="verbatim")
+    p.add_argument("--sandbox", choices=["none", "container"], default="none",
+                   help="run agent commands on the host or in a locked-down container")
+    p.add_argument("--container-runtime", default="podman")
     p.add_argument("--trace", default="results/trace.jsonl")
     p.add_argument("--checkpoint", default=None, help="Path to save state after each step")
     p.add_argument("--resume", action="store_true", help="Resume from --checkpoint")
@@ -34,7 +37,8 @@ def main(argv=None):
     cfg = HarnessConfig(max_steps=a.max_steps, use_hooks=not a.no_hooks, verify=not a.no_verify,
                         use_rules=not a.no_rules, clear_tool_results=a.clear_tool_results,
                         preload=a.preload, checkpoint_path=a.checkpoint,
-                        failure_feedback=a.failure_feedback)
+                        failure_feedback=a.failure_feedback, sandbox=a.sandbox,
+                        container_runtime=a.container_runtime)
     if a.model:
         cfg.model = a.model
 

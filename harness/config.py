@@ -18,6 +18,7 @@ class HarnessConfig:
     use_hooks: bool = True
     max_tool_output_chars: int = 8000      # truncation hook limit
     test_reminder_every: int = 3           # remind to run tests after N edits
+    lint_on_edit: bool = True              # reject edits that introduce a Python syntax error
     protect_tests: bool = True             # block edits under tests/
 
     # Self-verification gate: finish() only succeeds if verify_cmd passes
@@ -43,6 +44,12 @@ class HarnessConfig:
     #             harness-written description of the failure. Replicates the fix from
     #             "Feedback That Backfires" (arXiv 2608.23651).
     failure_feedback: str = "verbatim"
+
+    # Where agent commands (run_bash + verification) execute.
+    # "none" = on the host; "container" = one locked-down container per run (harness/sandbox.py).
+    sandbox: str = "none"
+    container_runtime: str = "podman"
+    container_image: str = "mini-harness-sandbox:latest"
 
     bash_timeout: int = 60
     checkpoint_path: str | None = None

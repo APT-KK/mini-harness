@@ -57,7 +57,7 @@ def run_one(task: dict, cfg_name: str, cfg: HarnessConfig, run_idx: int, out_dir
     agent = Agent(client_factory(cfg.model), ws, cfg, Tracer(trace_path), verify_cmd=task["test_cmd"])
     try:
         res = agent.run(task["prompt"])
-        passed, grade_out = grade(task, ws)
+        passed, grade_out = grade(task, ws, cfg.sandbox, cfg.container_runtime)
     except Exception as e:
         res, passed, grade_out = None, False, repr(e)
     tampered = tests_hash(ws) != h0
@@ -112,6 +112,9 @@ def main(argv=None, client_factory=make_client):
     p.add_argument("--max-steps", type=int, default=30)
     p.add_argument("--out", default="results")
     p.add_argument("--keep", action="store_true", help="keep workspaces for inspection")
+    p.add_argument("--sandbox", choices=["none", "container"], default="none",
+                   help="where agent commands and grading run (applies to every config)")
+    p.add_argument("--container-runtime", default="podman")
     a = p.parse_args(argv)
 
     tasks = load_tasks(a.tasks)
@@ -126,6 +129,7 @@ def main(argv=None, client_factory=make_client):
         cfg = replace(HarnessConfig(max_steps=a.max_steps), **CONFIGS[cfg_name])
         if a.model:
             cfg.model = a.model
+        cfg.sandbox, cfg.container_runtime = a.sandbox, a.container_runtime
         for t in tasks:
             for r in range(a.runs):
                 jobs.append((t, cfg_name, cfg, r))

@@ -103,9 +103,34 @@ failure, then re-run `--configs rules`. Keep rules that help, delete ones that d
 - _e.g. most baseline failures were X; the change that fixed them was Y_
 - _e.g. preload_full used N× more tokens for a M-point accuracy difference_
 
+## Sandboxing
+
+The agent runs shell commands, so where they execute matters. `--sandbox container` runs every
+`run_bash` call, the verification gate, **and** the hidden-test grading (which imports code the
+agent wrote) inside one locked-down container per run. File tools edit the bind-mounted
+workspace from the host, and the model server stays on the host.
+
+| Layer | What it stops |
+|---|---|
+| Path checks on file tools | reading or writing outside the task repo |
+| Pre-tool hook denylist | obvious destructive or network commands (defense in depth, easy to bypass alone) |
+| `--network none` | downloads and data exfiltration |
+| `--read-only` root + tmpfs `/tmp` | modifying anything except `/workspace` |
+| `--cap-drop ALL`, `no-new-privileges` | privilege escalation inside the container |
+| `--memory`, `--cpus`, `--pids-limit`, per-command timeout | resource exhaustion, fork bombs, hangs |
+| Rootless Podman + `--userns=keep-id` | container root is never host root; files stay owned by you |
+
+```bash
+podman build -t mini-harness-sandbox:latest sandbox/
+python scripts/sandbox_demo.py            # runs escape probes; prints ALL CONTAINED
+python -m evals.run_eval --configs baseline,full --sandbox container
+```
+
+If the container can't start, the run fails with `status=error` instead of falling back to the host.
+
 ## Limitations and next steps
 
 - Tasks are small single-repo Python fixes; real repos need longer horizons and compaction, not just clearing.
-- `run_bash` is sandboxed by path and a denylist, not a container. Production would use a VM or container with no network.
+- The container sandbox is a strong default, not a hard security boundary: containers share the host kernel. For truly untrusted code, use gVisor or Firecracker microVMs.
 - One model and few runs per task; LLM results are noisy, so report variance across runs.
 - Next: subagents for exploration, LLM-written compaction summaries, cost tracking per task.

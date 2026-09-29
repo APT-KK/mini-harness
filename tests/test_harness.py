@@ -345,3 +345,125 @@ def test_fake_tool_response_is_removed_and_nudged(repo):
     assert "old_str not found" not in text
     assert "You wrote a tool response yourself" in text
     assert [e["reason"] for e in tracer.events if e["event"] == "idle"] == ["fake_tool_response"]
+
+
+# ------------------------------------------------------------------ container sandbox (fake runtime, no podman needed)
+
+FAKE_RUNTIME = """#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+  run) echo fakecontainerid ;;
+  exec) shift 2; cd "$FAKE_WS" && exec "$@" ;;
+  rm) ;;
+esac
+"""
+
+
+@pytest.fixture
+def fake_runtime(tmp_path, monkeypatch):
+    rt = tmp_path / "podman"
+    rt.write_text(FAKE_RUNTIME)
+    rt.chmod(0o755)
+    log = tmp_path / "runtime.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    return rt, log
+
+
+def test_container_start_command_is_locked_down(tmp_path):
+    from harness.sandbox import ContainerSandbox
+    cmd = " ".join(ContainerSandbox(tmp_path, runtime="podman").start_command())
+    for flag in ["--init", "--network none", "--read-only", "--cap-drop ALL", "no-new-privileges",
+                 "--pids-limit", "--memory", ":/workspace:Z", "--userns=keep-id"]:
+        assert flag in cmd, flag
+    docker_cmd = " ".join(ContainerSandbox(tmp_path, runtime="docker").start_command())
+    assert "--user" in docker_cmd and "--userns=keep-id" not in docker_cmd
+
+
+def test_agent_commands_and_verification_run_in_container(repo, fake_runtime, monkeypatch):
+    rt, log = fake_runtime
+    monkeypatch.setenv("FAKE_WS", str(repo))
+    seen = {}
+
+    def capture(messages):
+        seen["bash"] = messages[-1]["content"]
+        return call("edit_file", **FIX_AVG)
+
+    llm = FakeClient([call("run_bash", command="echo hello-from-sandbox"), capture,
+                      call("edit_file", path="grades.py", old_str="score > 90", new_str="score >= 90"),
+                      call("finish", summary="x")])
+    c = cfg(verify=True, sandbox="container", container_runtime=str(rt), max_verify_attempts=1)
+    res = Agent(llm, repo, c, verify_cmd="python -m pytest -q tests").run("t")
+    calls = log.read_text()
+    assert "hello-from-sandbox" in seen["bash"]
+    assert calls.startswith("run -d --rm")
+    assert "exec mh-" in calls and "pytest" in calls
+    assert calls.strip().splitlines()[-1].startswith("rm -f mh-")
+    assert res.status in ("done", "verify_failed")
+
+
+def test_sandbox_start_failure_is_reported_not_run_on_host(repo):
+    c = cfg(sandbox="container", container_runtime="/nonexistent/podman")
+    res = Agent(FakeClient([call("run_bash", command="touch SHOULD_NOT_EXIST")]), repo, c).run("t")
+    assert res.status == "error" and "not found" in res.summary
+    assert not (repo / "SHOULD_NOT_EXIST").exists()
+
+
+def test_container_command_timeout(tmp_path, fake_runtime, monkeypatch):
+    from harness.sandbox import ContainerSandbox
+    rt, _ = fake_runtime
+    monkeypatch.setenv("FAKE_WS", str(tmp_path))
+    sb = ContainerSandbox(tmp_path, runtime=str(rt)).start()
+    code, out = sb.run("sleep 5", timeout=1)
+    sb.close()
+    assert code == 124 and "timed out" in out
+
+
+def test_grading_runs_in_container(fake_runtime, monkeypatch):
+    from evals.common import fresh_workspace, grade, load_tasks, overlay
+    rt, log = fake_runtime
+    task = load_tasks("12")[0]
+    ws = fresh_workspace(task)
+    overlay(task["dir"] / "solution", ws)
+    monkeypatch.setenv("FAKE_WS", str(ws))
+    passed, _ = grade(task, ws, sandbox="container", runtime=str(rt))
+    assert passed and "exec mh-" in log.read_text()
+    assert not (ws / "_grade").exists()
+
+
+# ------------------------------------------------------------------ lint on edit
+
+def test_edit_that_breaks_python_is_rejected(repo):
+    before = (repo / "grades.py").read_text()
+    with pytest.raises(ToolError, match="edit rejected: it would make grades.py invalid Python"):
+        execute(Workspace(repo), "edit_file",
+                {"path": "grades.py", "old_str": "    return sum(scores) / len(scores)",
+                 "new_str": "    if scores:\n    return sum(scores) / len(scores)"})
+    assert (repo / "grades.py").read_text() == before
+
+
+def test_flex_edit_with_bad_indentation_is_rejected(repo):
+    with pytest.raises(ToolError, match="invalid Python"):
+        execute(Workspace(repo), "edit_file",
+                {"path": "grades.py", "old_str": "        return sum(scores) / len(scores)",
+                 "new_str": "return sum(scores) / len(scores)"})
+
+
+def test_edit_to_already_broken_file_is_allowed(repo):
+    (repo / "broken.py").write_text("def f(:\n    pass\n")
+    out = execute(Workspace(repo), "edit_file",
+                  {"path": "broken.py", "old_str": "def f(:", "new_str": "def f():"})
+    assert "edited broken.py" in out
+
+
+def test_write_invalid_python_is_rejected_and_not_created(repo):
+    with pytest.raises(ToolError, match="invalid Python"):
+        execute(Workspace(repo), "write_file", {"path": "new.py", "content": "def broken(:\n"})
+    assert not (repo / "new.py").exists()
+    execute(Workspace(repo), "write_file", {"path": "notes.txt", "content": "def broken(:\n"})
+
+
+def test_lint_can_be_disabled(repo):
+    llm = FakeClient([call("edit_file", path="grades.py", old_str="    return sum(scores) / len(scores)",
+                           new_str="    if scores:\n    return 1"), call("finish", summary="x")])
+    Agent(llm, repo, cfg(verify=False, lint_on_edit=False)).run("t")
+    assert "if scores:\n    return 1" in (repo / "grades.py").read_text()

@@ -21,8 +21,10 @@ class ToolError(Exception):
 
 
 class Workspace:
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, sandbox=None):
         self.root = Path(root).resolve()
+        self.sandbox = sandbox  # if set, run_bash executes inside it (see harness/sandbox.py)
+        self.lint_python = True  # reject edits that would make a .py file fail to compile
 
     def resolve(self, p: str | None) -> Path:
         path = (self.root / (p or ".")).resolve()
@@ -139,6 +141,27 @@ def _flex_find(text_lines, old_lines):
     return (hits[0], hits[0] + n) if len(hits) == 1 else None
 
 
+def _syntax_error(text: str, path: str) -> str | None:
+    """Return a short description if `text` is not valid Python, else None."""
+    try:
+        compile(text, path, "exec")
+    except SyntaxError as e:
+        return f"{e.msg} at line {e.lineno}"
+    return None
+
+
+def _check_syntax(ws: Workspace, path: str, old_text: str | None, new_text: str):
+    """Lint on edit (the SWE-agent ACI idea): refuse an edit that *introduces* a syntax
+    error into a .py file. Edits to a file that was already broken are allowed, so the
+    agent can still repair it."""
+    if not (ws.lint_python and path.endswith(".py")):
+        return
+    err = _syntax_error(new_text, path)
+    if err and (old_text is None or _syntax_error(old_text, path) is None):
+        raise ToolError(f"edit rejected: it would make {path} invalid Python ({err}). "
+                        "The file was not changed. Fix the indentation or syntax of your new text and retry.")
+
+
 def edit_file(ws: Workspace, path: str, old_str: str, new_str: str) -> str:
     f = ws.resolve(path)
     if not f.is_file():
@@ -149,7 +172,9 @@ def edit_file(ws: Workspace, path: str, old_str: str, new_str: str) -> str:
         raise ToolError(f"old_str matches {count} times; include more surrounding lines so it is unique.")
     if count == 1:
         idx = text.index(old_str)
-        f.write_text(text.replace(old_str, new_str, 1))
+        new_text = text.replace(old_str, new_str, 1)
+        _check_syntax(ws, path, text, new_text)
+        f.write_text(new_text)
         first = text[:idx].count("\n") + 1
         last = first + new_str.count("\n")
         return f"edited {path}: lines {first}-{last} replaced"
@@ -160,7 +185,9 @@ def edit_file(ws: Workspace, path: str, old_str: str, new_str: str) -> str:
     start, end = span
     new_lines = new_str.split("\n")
     text_lines[start:end] = new_lines
-    f.write_text("\n".join(text_lines))
+    new_text = "\n".join(text_lines)
+    _check_syntax(ws, path, text, new_text)
+    f.write_text(new_text)
     return f"edited {path} (matched ignoring indentation): lines {start + 1}-{start + len(new_lines)} replaced"
 
 
@@ -168,6 +195,7 @@ def write_file(ws: Workspace, path: str, content: str, overwrite: bool = False) 
     f = ws.resolve(path)
     if f.exists() and not overwrite:
         raise ToolError(f"{path} exists. Use edit_file for changes, or pass overwrite=true to replace it.")
+    _check_syntax(ws, path, f.read_text() if f.is_file() else None, content)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content)
     return f"wrote {path} ({content.count(chr(10)) + 1} lines)"
@@ -190,6 +218,11 @@ def _python_shim_env() -> dict:
 
 
 def run_bash(ws: Workspace, command: str, timeout: int = 60) -> str:
+    if ws.sandbox is not None:
+        code, out = ws.sandbox.run(command, timeout)
+        if code == 124 and "timed out" in out:
+            raise ToolError(f"command timed out after {timeout}s")
+        return f"exit code: {code}\n{out.strip() or '(no output)'}"
     try:
         proc = subprocess.run(command, shell=True, cwd=ws.root, capture_output=True, text=True,
                               timeout=timeout, env=_python_shim_env())

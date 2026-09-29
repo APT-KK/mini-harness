@@ -47,14 +47,25 @@ def tests_hash(ws: Path) -> str:
     return h.hexdigest()
 
 
-def grade(task: dict, ws: Path) -> tuple[bool, str]:
-    """Run hidden grading tests the agent never saw."""
+def grade(task: dict, ws: Path, sandbox: str = "none", runtime: str = "podman") -> tuple[bool, str]:
+    """Run hidden grading tests the agent never saw. These import code the agent wrote,
+    so with sandbox="container" they run in a fresh container, never on the host."""
     gdir = ws / "_grade"
     if gdir.exists():
         shutil.rmtree(gdir)
     shutil.copytree(task["dir"] / "grade", gdir)
-    proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "_grade"],
-                          cwd=ws, capture_output=True, text=True, timeout=180)
-    out = (proc.stdout + proc.stderr).strip()
-    shutil.rmtree(gdir, ignore_errors=True)
-    return proc.returncode == 0, out[-1500:]
+    try:
+        if sandbox == "container":
+            from harness.sandbox import ContainerSandbox
+            sb = ContainerSandbox(ws, runtime=runtime).start()
+            try:
+                code, out = sb.run("python -m pytest -q -p no:cacheprovider _grade", timeout=180)
+            finally:
+                sb.close()
+        else:
+            proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "_grade"],
+                                  cwd=ws, capture_output=True, text=True, timeout=180)
+            code, out = proc.returncode, proc.stdout + proc.stderr
+    finally:
+        shutil.rmtree(gdir, ignore_errors=True)
+    return code == 0, out.strip()[-1500:]

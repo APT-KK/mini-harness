@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mini-harness"
+version = "0.2.0"
+description = "Minimal coding-agent harness with an eval benchmark"
+requires-python = ">=3.10"
+dependencies = ["openai>=1.40"]
+
+[tool.setuptools.packages.find]
+include = ["harness*", "evals*"]
+
+[tool.setuptools.package-data]
+harness = ["rules/*.md"]
+evals = ["tasks/**/*"]

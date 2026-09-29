@@ -12,6 +12,7 @@ from .config import HarnessConfig
 from .hooks import Hooks, ToolCallContext, default_hooks
 from .tools import TOOL_SCHEMAS, ToolError, Workspace, execute, iter_files, list_dir
 from .trace import Tracer
+from .sandbox import SandboxError, make_sandbox
 from .verify import run_verification
 
 SYSTEM_PROMPT = """You are a coding agent working inside a repository. You act only through tools.
@@ -54,6 +55,7 @@ class Agent:
         self.llm = llm
         self.ws = Workspace(workspace)
         self.cfg = config or HarnessConfig()
+        self.ws.lint_python = self.cfg.lint_on_edit
         self.tracer = tracer or Tracer()
         if hooks is not None:
             self.hooks = hooks
@@ -126,6 +128,25 @@ class Agent:
     # ------------------------------------------------------------ main loop
 
     def run(self, task: str, resume: bool = False) -> RunResult:
+        """Start the execution sandbox (if any), run the loop, always tear the sandbox down."""
+        sandbox = None
+        if self.cfg.sandbox != "none":
+            try:
+                sandbox = make_sandbox(self.cfg.sandbox, self.ws.root, self.cfg.container_runtime,
+                                       self.cfg.container_image).start()
+            except SandboxError as e:
+                self.tracer.log("sandbox_error", error=str(e))
+                return RunResult("error", 0, 0, 0, f"sandbox: {e}", 0, 0, 0, 0.0)
+            self.ws.sandbox = sandbox
+            self.tracer.log("sandbox_start", kind=self.cfg.sandbox, name=getattr(sandbox, "name", None))
+        try:
+            return self._run(task, resume)
+        finally:
+            if sandbox is not None:
+                sandbox.close()
+                self.ws.sandbox = None
+
+    def _run(self, task: str, resume: bool = False) -> RunResult:
         t0 = time.time()
         state = self._load_checkpoint() if resume else None
         if state:
@@ -290,7 +311,7 @@ class Agent:
             self.tracer.log("finish", step=step, summary=summary, verified=None)
             return "accepted", True, summary
 
-        ok, out = run_verification(self.ws.root, self.verify_cmd)
+        ok, out = run_verification(self.ws.root, self.verify_cmd, sandbox=self.ws.sandbox)
         self.tracer.log("verify", step=step, passed=ok, output_tail=out[-800:])
         if ok:
             self.tracer.log("finish", step=step, summary=summary, verified=True)
