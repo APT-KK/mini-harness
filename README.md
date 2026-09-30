@@ -90,18 +90,27 @@ failure, then re-run `--configs rules`. Keep rules that help, delete ones that d
 
 ## Results
 
-> Fill in with your own runs. Model: `____`, runs per task: `__`.
+Qwen2.5-Coder-3B via Ollama, 12 tasks x 2 runs per config (24 runs each). Small sample: treat differences as directional.
 
-| config | pass rate | avg steps | avg tokens | false 'done' |
+| config | pass rate | avg steps | avg tokens | false "done" |
 |---|---|---|---|---|
-| baseline | | | | |
-| verify | | | | |
-| hooks | | | | |
-| full | | | | |
+| baseline | 1/24 | 3.9 | 4,993 | 16 |
+| full (hooks + verification + rules) | 0/24 | 5.2 | 9,736 | **6** |
+| map (repo tree up front) | 1/24 | 3.2 | 3,894 | 16 |
+| rules (prompt-level rules only) | 0/24 | 3.6 | 5,266 | 19 |
 
 **What I found:**
-- _e.g. most baseline failures were X; the change that fixed them was Y_
-- _e.g. preload_full used N× more tokens for a M-point accuracy difference_
+- **The verification gate makes the agent honest.** False completions (claimed done, hidden tests failed) dropped
+  from 16 to 6; the gate rejected 48 bogus `finish` calls.
+- **Deterministic controls beat probabilistic instructions.** Plain-English rules ("don't assume a src/ layout") were
+  ignored, while a hook that *blocks* test edits held every time (0 tampered runs).
+- **The gate is only as strong as the visible tests.** One task passed its visible test and still failed hidden ones.
+- **Most failures were tool-contract errors, found via traces.** Fixes: recovering tool calls that open models print as
+  text, normalizing argument aliases (`unexpected keyword` errors 5 -> 0), and lint-on-edit.
+- **Infra bug found from logs:** Ollama's default 4K window (`n_keep = 4`) silently truncated long prompts, dropping
+  the system prompt and tool definitions. Fixed with 8K-context Modelfiles (`ollama/`).
+- **Capability is the 3B's limit, not the harness:** in early 7B runs (5 tasks, 1 run each) the full harness passed
+  3/5 vs 1/5 for baseline. A larger 7B sweep is in progress.
 
 ## Sandboxing
 
