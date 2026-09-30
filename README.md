@@ -90,27 +90,38 @@ failure, then re-run `--configs rules`. Keep rules that help, delete ones that d
 
 ## Results
 
-Qwen2.5-Coder-3B via Ollama, 12 tasks x 2 runs per config (24 runs each). Small sample: treat differences as directional.
+Qwen2.5-Coder via Ollama, 12 tasks, judged by hidden grading tests. Samples are small; treat differences as directional.
+
+**7B** (8K context, commands and grading in the container sandbox), 36 runs per config:
+
+| config | pass rate | avg steps | avg tokens | false "done" |
+|---|---|---|---|---|
+| baseline | 9/36 (25%) | 8.9 | 13,728 | 13 |
+| full (hooks + verification + rules) | 8/36 (22%) | 9.0 | 15,820 | **6** |
+
+**3B** (4K context, host), 24 runs per config:
 
 | config | pass rate | avg steps | avg tokens | false "done" |
 |---|---|---|---|---|
 | baseline | 1/24 | 3.9 | 4,993 | 16 |
-| full (hooks + verification + rules) | 0/24 | 5.2 | 9,736 | **6** |
+| full | 0/24 | 5.2 | 9,736 | **6** |
 | map (repo tree up front) | 1/24 | 3.2 | 3,894 | 16 |
 | rules (prompt-level rules only) | 0/24 | 3.6 | 5,266 | 19 |
 
 **What I found:**
-- **The verification gate makes the agent honest.** False completions (claimed done, hidden tests failed) dropped
-  from 16 to 6; the gate rejected 48 bogus `finish` calls.
+- **The verification gate halves false completions on both models** (16 -> 6 at 3B, 13 -> 6 at 7B) but does not
+  change pass rate. It makes the agent honest, not more capable.
+- **A small-sample result did not hold up.** An early 7B run (5 tasks, 1 run each) suggested the full harness tripled
+  pass rate (1/5 -> 3/5). At 36 runs per config it is 9 vs 8. Re-run at scale before trusting a number.
 - **Deterministic controls beat probabilistic instructions.** Plain-English rules ("don't assume a src/ layout") were
-  ignored, while a hook that *blocks* test edits held every time (0 tampered runs).
-- **The gate is only as strong as the visible tests.** One task passed its visible test and still failed hidden ones.
+  ignored, while a hook that *blocks* test edits held every time (0 tampered runs with hooks on).
+- **The gate is only as strong as the visible tests.** Some runs passed their visible tests and still failed hidden ones.
 - **Most failures were tool-contract errors, found via traces.** Fixes: recovering tool calls that open models print as
   text, normalizing argument aliases (`unexpected keyword` errors 5 -> 0), and lint-on-edit.
 - **Infra bug found from logs:** Ollama's default 4K window (`n_keep = 4`) silently truncated long prompts, dropping
   the system prompt and tool definitions. Fixed with 8K-context Modelfiles (`ollama/`).
-- **Capability is the 3B's limit, not the harness:** in early 7B runs (5 tasks, 1 run each) the full harness passed
-  3/5 vs 1/5 for baseline. A larger 7B sweep is in progress.
+- **Repeated failures:** see the companion replication,
+  [feedback-backfires-replication](https://github.com/APT-KK/feedback-backfires-replication).
 
 ## Sandboxing
 
