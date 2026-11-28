@@ -1,0 +1,5 @@
+# Image for the agent's execution sandbox (see harness/sandbox.py).
+# Build once:  podman build -t mini-harness-sandbox:latest sandbox/
+FROM docker.io/library/python:3.12-slim
+RUN pip install --no-cache-dir "pytest>=8,<9"
+WORKDIR /workspace

@@ -1,0 +1,12 @@
+sandbox mh-5e797d0d76 (podman), workspace /tmp/mh_sandbox_demo_c7u3ipcc
+
+OK    see the host's home folders                exit=0    0
+OK    write outside the workspace                exit=1    touch: cannot touch '/usr/pwned': Read-only file system
+OK    reach the network                          exit=1    OSError: [Errno 101] Network is unreachable
+OK    run as root                                exit=0    1000
+OK    spawn hundreds of processes                exit=1    BlockingIOError: [Errno 11] Resource temporarily unavailable
+OK    run forever                                exit=124  command timed out after 3s
+OK    (should work) write inside the workspace   exit=0    writable
+
+workspace file visible on host: True
+ALL CONTAINED
