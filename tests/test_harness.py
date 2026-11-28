@@ -261,3 +261,24 @@ def test_edit_file_accepts_param_aliases(repo):
                    "new_string": "return sum(scores) / len(scores) if scores else 0.0"})
     assert "edited grades.py" in out
     assert "if scores else 0.0" in (repo / "grades.py").read_text()
+
+
+def test_edit_file_tolerates_wrong_indentation(repo):
+    out = execute(Workspace(repo), "edit_file",
+                  {"path": "grades.py",
+                   "old_str": "        return sum(scores) / len(scores)",
+                   "new_str": "    return sum(scores) / len(scores) if scores else 0.0"})
+    assert "ignoring indentation" in out
+    assert "if scores else 0.0" in (repo / "grades.py").read_text()
+
+
+def test_flex_find_refuses_ambiguous_and_finds_unique():
+    from harness.tools import _flex_find
+    assert _flex_find(["    x = 1", "        x = 1"], ["x = 1"]) is None
+    assert _flex_find(["a", "b", "c"], ["b"]) == (1, 2)
+
+
+def test_edit_file_absent_text_still_raises(repo):
+    with pytest.raises(ToolError, match="not found"):
+        execute(Workspace(repo), "edit_file",
+                {"path": "grades.py", "old_str": "this text is nowhere", "new_str": "y"})
