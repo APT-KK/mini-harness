@@ -41,6 +41,7 @@ CONFIGS: dict[str, dict] = {
     # Verification is on so trajectories run long enough to produce repeat opportunities.
     "fb_verbatim": dict(use_hooks=False, verify=True, use_rules=False, failure_feedback="verbatim"),
     "fb_abstract": dict(use_hooks=False, verify=True, use_rules=False, failure_feedback="abstract"),
+    "fb_hint": dict(use_hooks=False, verify=True, use_rules=False, failure_feedback="hint"),
 }
 
 

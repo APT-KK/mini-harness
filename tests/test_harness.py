@@ -310,6 +310,44 @@ def test_abstract_feedback_removes_failed_call(repo):
     assert msgs[-1]["content"].startswith("FAILED: your previous edit_file call on grades.py")
 
 
+def test_hint_feedback_shows_real_lines_not_failed_args(repo):
+    seen = {}
+
+    def capture(messages):
+        seen["msgs"] = [dict(m) for m in messages]
+        return call("finish", summary="x")
+
+    # close to a real line in grades.py, but wrong, so the edit fails with old_str not found
+    bad = call("edit_file", path="grades.py", old_str="    if score > 90:  # WRONGTOKEN", new_str="y")
+    Agent(FakeClient([bad, capture]), repo, cfg(verify=False, failure_feedback="hint")).run("t")
+    dump = json.dumps(seen["msgs"])
+    last = seen["msgs"][-1]["content"]
+    assert "WRONGTOKEN" not in dump                      # the failed arguments never come back
+    assert "HINT" in last and "score > 90" in last       # but the real line does
+
+
+def test_hint_suggests_similar_file_names(repo):
+    from harness.hints import failure_hint
+    from harness.tools import Workspace
+    h = failure_hint(Workspace(repo), {"name": "read_file", "error": "file not found: grade.py",
+                                       "args": {"path": "grade.py"}})
+    assert h and "grades.py" in h
+
+
+def test_hint_returns_none_when_nothing_similar(repo):
+    from harness.hints import failure_hint
+    from harness.tools import Workspace
+    h = failure_hint(Workspace(repo), {"name": "edit_file", "error": "old_str not found. Re-read",
+                                       "args": {"path": "grades.py", "old_str": "zzzz qqqq xxxx wwww"}})
+    assert h is None or "closely resembles" in h
+
+
+def test_fb_hint_config_differs_only_in_feedback():
+    from evals.run_eval import CONFIGS
+    a, h = dict(CONFIGS["fb_abstract"]), dict(CONFIGS["fb_hint"])
+    assert a.pop("failure_feedback") == "abstract" and h.pop("failure_feedback") == "hint" and a == h
+
+
 def test_repeat_rate_counts_exact_repeats(tmp_path):
     from evals.repeat_rate import compute
     ev = lambda name, h, failed: json.dumps({"event": "tool_call", "name": name, "args_hash": h,

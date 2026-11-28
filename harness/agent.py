@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import HarnessConfig
 from .hooks import Hooks, ToolCallContext, default_hooks
 from .tools import TOOL_SCHEMAS, ToolError, Workspace, execute, iter_files, list_dir
+from .hints import failure_hint
 from .trace import Tracer
 from .sandbox import SandboxError, make_sandbox
 from .verify import run_verification
@@ -220,7 +221,7 @@ class Agent:
             for tc in resp.tool_calls:
                 self._last_failure = None
                 result, finished, summary = self._handle_call(tc, step, state)
-                if self._last_failure and self.cfg.failure_feedback == "abstract":
+                if self._last_failure and self.cfg.failure_feedback in ("abstract", "hint"):
                     result = self._abstract_failure(messages, tc, self._last_failure)
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
                 if finished:
@@ -279,7 +280,7 @@ class Agent:
         output = self.hooks.run_post(ctx, output)
         failed = bool(error or blocked)
         if failed:
-            self._last_failure = {"name": tc.name, "path": args.get("path"),
+            self._last_failure = {"name": tc.name, "path": args.get("path"), "args": args,
                                   "error": error or "blocked by harness policy"}
 
         self.tracer.log("tool_call", step=step, name=tc.name,
@@ -301,9 +302,14 @@ class Agent:
                             {"note": "arguments of this failed call were removed by the harness"})
                 break
         target = f" on {failure['path']}" if failure.get("path") else ""
-        return (f"FAILED: your previous {failure['name']} call{target} did not work: {failure['error']} "
-                "Its arguments were removed from the history. Do not retry the same thing; "
-                "gather fresh information first, then try a different approach.")
+        msg = (f"FAILED: your previous {failure['name']} call{target} did not work: {failure['error']} "
+               "Its arguments were removed from the history. Do not retry the same thing; "
+               "gather fresh information first, then try a different approach.")
+        if self.cfg.failure_feedback == "hint":
+            hint = failure_hint(self.ws, failure)
+            if hint:
+                msg += "\nHINT (written by the harness from the current workspace):\n" + hint
+        return msg
 
     def _handle_finish(self, args: dict, step: int, state: dict) -> tuple[str, bool, str]:
         summary = str(args.get("summary", ""))

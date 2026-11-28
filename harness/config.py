@@ -43,6 +43,9 @@ class HarnessConfig:
     # "abstract": remove the failed call's arguments from history and show only a
     #             harness-written description of the failure. Replicates the fix from
     #             "Feedback That Backfires" (arXiv 2608.23651).
+    # "hint":     like "abstract", plus a harness-written hint built from the workspace (closest
+    #             matching lines for a failed edit, similar file names for a missing file).
+    #             Never echoes the model's own failed arguments. See harness/hints.py.
     failure_feedback: str = "verbatim"
 
     # Where agent commands (run_bash + verification) execute.
