@@ -12,6 +12,7 @@ DEFAULT_RULES = Path(__file__).parent / "rules" / "AGENTS.md"
 class HarnessConfig:
     model: str = field(default_factory=lambda: os.environ.get("OPENAI_MODEL", "gpt-5-mini"))
     max_steps: int = 30
+    max_idle_turns: int = 3                # consecutive replies with no tool call before giving up
 
     # Hooks: deterministic guardrails around every tool call
     use_hooks: bool = True
@@ -35,6 +36,13 @@ class HarnessConfig:
     # "full" = paste the whole repo into the prompt (the anti-pattern baseline)
     preload: str = "none"
     preload_full_max_chars: int = 120_000
+
+    # How a failed tool call is fed back to the model.
+    # "verbatim": keep the failed call's arguments in history + show the error (standard harness).
+    # "abstract": remove the failed call's arguments from history and show only a
+    #             harness-written description of the failure. Replicates the fix from
+    #             "Feedback That Backfires" (arXiv 2608.23651).
+    failure_feedback: str = "verbatim"
 
     bash_timeout: int = 60
     checkpoint_path: str | None = None

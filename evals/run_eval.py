@@ -37,6 +37,10 @@ CONFIGS: dict[str, dict] = {
     "jit": dict(use_hooks=False, verify=False, use_rules=False, preload="none"),
     "map": dict(use_hooks=False, verify=False, use_rules=False, preload="map"),
     "preload_full": dict(use_hooks=False, verify=False, use_rules=False, preload="full"),
+    # "Feedback That Backfires" replication: identical except for how failures are fed back.
+    # Verification is on so trajectories run long enough to produce repeat opportunities.
+    "fb_verbatim": dict(use_hooks=False, verify=True, use_rules=False, failure_feedback="verbatim"),
+    "fb_abstract": dict(use_hooks=False, verify=True, use_rules=False, failure_feedback="abstract"),
 }
 
 
