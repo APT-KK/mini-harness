@@ -1,0 +1,6 @@
+{
+  "id": "12_grades_edges",
+  "difficulty": "easy",
+  "prompt": "Two bugs in grades.py: average([]) crashes but should return 0.0, and letter_grade(90) returns 'B' although boundaries are inclusive (90 and above is A, 80+ is B, 70+ is C, 60+ is D, below 60 is F). Fix both.",
+  "test_cmd": "python -m pytest -q tests"
+}

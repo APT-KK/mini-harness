@@ -1,0 +1,6 @@
+{
+  "id": "05_parse_duration",
+  "difficulty": "medium",
+  "prompt": "parse_duration('45s') returns 0, and parse_duration('abc') returns 0 instead of raising ValueError. Fix duration.py so every format in the docstring works and invalid input raises ValueError.",
+  "test_cmd": "python -m pytest -q tests"
+}

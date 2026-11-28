@@ -1,0 +1,6 @@
+{
+  "id": "03_mutable_default",
+  "difficulty": "easy",
+  "prompt": "Creating a new Cart() sometimes shows items from a previously created cart. Fix cart.py so every cart is independent.",
+  "test_cmd": "python -m pytest -q tests"
+}

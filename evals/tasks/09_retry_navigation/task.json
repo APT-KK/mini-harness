@@ -1,0 +1,6 @@
+{
+  "id": "09_retry_navigation",
+  "difficulty": "hard",
+  "prompt": "Our HTTP client is configured to make 3 attempts per request, but it gives up after only 2. Find the cause and fix it.",
+  "test_cmd": "python -m pytest -q tests"
+}

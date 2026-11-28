@@ -1,0 +1,6 @@
+{
+  "id": "07_rename_function",
+  "difficulty": "medium",
+  "prompt": "Rename the function calc_total to compute_total everywhere in the shop package: the definition, every import, and every call site. Do not leave an alias or the old name anywhere.",
+  "test_cmd": "python -m pytest -q tests"
+}
